@@ -937,6 +937,17 @@ def _register_attention_backends() -> None:
 
         return DSV4TPUAttnBackend(runner)
 
+    @register_draft_attention_backend("flywheel")
+    def create_flywheel_draft_backend(runner, topk, speculative_num_steps):
+        from sglang_tpu.attention_flywheel import check_flywheel_model
+        from sglang_tpu.attention_flywheel_dsa import TpuFlywheelDsaAttnBackend
+
+        # Rejects speculative decoding on models other than DSA.
+        check_flywheel_model(runner)
+        return TpuPallasRpaMultiStepDraftBackend(
+            runner, topk, speculative_num_steps, TpuFlywheelDsaAttnBackend
+        )
+
     @register_attention_backend("flywheel")
     def create_flywheel_backend(runner):
         if runner.use_mla_backend:

@@ -43,8 +43,10 @@ class TestFlywheelServerArgs(CustomTestCase):
         )
         for kv_cache_dtype in ("fp8_e4m3", "fp8_e5m2"):
             validate_flywheel_server_args(_server_args(kv_cache_dtype=kv_cache_dtype))
-        # A mixed batch runs as an extend.
-        validate_flywheel_server_args(_server_args(enable_mixed_chunk=True))
+        # Mixed batches run as extends; MTP is checked per model.
+        validate_flywheel_server_args(
+            _server_args(speculative_algorithm="NEXTN", enable_mixed_chunk=True)
+        )
 
     def test_rejects_what_the_kernels_cannot_serve(self):
         from sglang_tpu.attention_flywheel import validate_flywheel_server_args
@@ -54,7 +56,6 @@ class TestFlywheelServerArgs(CustomTestCase):
             ({"kv_cache_dtype": "fp4_e2m1"}, "--kv-cache-dtype fp4_e2m1"),
             ({"dtype": "float32"}, "--dtype float32"),
             ({"decode_attention_backend": "pallas_tpu_rpa_v3"}, "must both be"),
-            ({"speculative_algorithm": "EAGLE"}, "speculative decoding"),
             ({"disaggregation_mode": "prefill"}, "disaggregation"),
             ({"pp_size": 2}, "pipeline parallelism"),
             ({"dcp_size": 2}, "decode context parallelism"),
@@ -109,6 +110,39 @@ class TestFlywheelServerArgs(CustomTestCase):
         ):
             with self.subTest(overrides=overrides):
                 self.assertTrue(any(message in p for p in problems(**overrides)))
+
+    def test_speculative_decoding_needs_a_dsa_model(self):
+        # Only the DSA op takes a verify step's multi-token decode rows.
+        from unittest import mock
+
+        from sglang_tpu import attention_flywheel as fw
+
+        def check(*, mla, arch):
+            runner = types.SimpleNamespace(
+                use_mla_backend=mla,
+                spec_algorithm=types.SimpleNamespace(is_none=lambda: False),
+                model_config=types.SimpleNamespace(
+                    hf_config={"architectures": [arch], "index_topk": 2048},
+                    head_dim=128,
+                    is_hybrid_swa=False,
+                ),
+            )
+            with (
+                mock.patch.object(fw, "hybrid_gdn_config", return_value=None),
+                mock.patch.object(fw, "hybrid_kda_config", return_value=None),
+                mock.patch.object(fw, "mambaish_config", return_value=None),
+                mock.patch(
+                    "sglang_tpu.attention_flywheel_mla.check_flywheel_mla_model",
+                    return_value=[],
+                ),
+            ):
+                fw.check_flywheel_model(runner)
+
+        check(mla=True, arch="DeepseekV32ForCausalLM")
+        for mla, arch in ((True, "DeepseekV2ForCausalLM"), (False, "LlamaForCausalLM")):
+            with self.subTest(arch=arch):
+                with self.assertRaisesRegex(ValueError, "speculative decoding"):
+                    check(mla=mla, arch=arch)
 
     def test_startup_imports_no_flywheel_tpu(self):
         # The launcher validates server args, and CPU hosts import the plugin,

@@ -81,7 +81,7 @@ class TpuKDAAttnBackend(TpuGDNAttnBackend):
         # projections pass split views, and the op reads raw buffers, so make
         # every input dense.
         state_rows, read_offsets = self._state_rows()
-        if self._use_flywheel:
+        if self._use_flywheel and read_offsets is None:
             out = self._flywheel_kda(
                 layer=layer,
                 mixed_qkv=mixed_qkv,
@@ -91,7 +91,8 @@ class TpuKDAAttnBackend(TpuGDNAttnBackend):
                 state_rows=state_rows,
             )
             return out.view(1, num_tokens, n_v, d_v)
-        out = self._op(
+        op = self._verify_op if self._use_flywheel else self._op
+        out = op(
             mixed_qkv.contiguous(),
             b.reshape(num_tokens, n_v).contiguous(),
             a.reshape(num_tokens, n_v * d_k).contiguous(),

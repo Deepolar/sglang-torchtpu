@@ -323,7 +323,6 @@ def validate_flywheel_server_args(cfg) -> None:
     if cfg.dtype not in ("auto", "bfloat16", "bf16"):
         problems.append(f"--dtype {cfg.dtype} is not bfloat16")
     unsupported = {
-        "speculative decoding": cfg.speculative_algorithm is not None,
         "P/D disaggregation": cfg.disaggregation_mode != "null",
         "pipeline parallelism": cfg.pp_size > 1,
         "decode context parallelism": cfg.dcp_size > 1,
@@ -496,6 +495,13 @@ def check_flywheel_model(model_runner: "ModelRunner") -> None:
         )
     if model_config.is_hybrid_swa:
         problems.append("hybrid sliding-window models are not supported")
+    from sglang.srt.configs.model_config import is_deepseek_dsa
+
+    if not model_runner.spec_algorithm.is_none() and not (
+        model_runner.use_mla_backend and is_deepseek_dsa(model_config.hf_config)
+    ):
+        # Only the DSA op takes the multi-token verify rows of a decode step.
+        problems.append("speculative decoding is supported only on DSA models")
     if (
         hybrid_gdn_config(model_config) is not None
         or hybrid_kda_config(model_config) is not None

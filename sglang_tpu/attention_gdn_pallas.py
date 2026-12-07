@@ -470,6 +470,13 @@ class TpuGDNAttnBackend(MambaAttnBackendBase):
         else:
             self._op = build_gdn_pallas_op()
         mamba_pool = self.req_to_token_pool.mamba_pool
+        # flywheel's kernels write no verify checkpoints, so a verify window
+        # runs on the in-tree kernel; both read and write the same state pools.
+        self._verify_op = (
+            build_gdn_pallas_op()
+            if self._use_flywheel and mamba_pool.checkpoint_width > 1
+            else None
+        )
         if mamba_pool.checkpoint_width > 1:
             # Verify windows are indexed by request pool row; a larger request
             # pool would write other requests' windows.
@@ -804,9 +811,7 @@ class TpuGDNAttnBackend(MambaAttnBackendBase):
         conv_weight = layer.conv_weights.unsqueeze(1)
         kernel_size = layer.conv_weights.shape[-1]
 
-        if self._use_flywheel:
-            # The flywheel backend rejects speculative decoding at startup, so
-            # there are no verify windows (read_offsets is None) here.
+        if self._use_flywheel and read_offsets is None:
             return self._op(
                 mixed_qkv,
                 b,
@@ -830,7 +835,8 @@ class TpuGDNAttnBackend(MambaAttnBackendBase):
         # Op arg order: (qkv, b, a, conv_state, recurrent_state, conv_weight,
         # conv_bias, a_log, dt_bias, query_start_loc, state_indices,
         # distribution, seq_lens, n_kq, n_v, d_k, d_v, kernel_size).
-        out = self._op(
+        op = self._verify_op if self._use_flywheel else self._op
+        out = op(
             mixed_qkv,
             b,
             a,

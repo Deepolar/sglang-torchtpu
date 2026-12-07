@@ -68,7 +68,17 @@ def _topk_row(rng, *, position, top_k, short):
     _has_jax_tpu() and _has_flywheel_dsa(), "needs a TPU and flywheel-tpu"
 )
 class TestFlywheelDsaAttention(CustomTestCase):
-    def _run(self, *, lens, num_heads, top_k, is_decode, zero_rope=False, seed=0):
+    def _run(
+        self,
+        *,
+        lens,
+        num_heads,
+        top_k,
+        is_decode,
+        zero_rope=False,
+        seed=0,
+        decode_width=1,
+    ):
         from flywheel_tpu.sparse_attention.dsa.cache_write import (
             dsa_cache_shapes,
             dsa_cache_write,
@@ -145,7 +155,8 @@ class TestFlywheelDsaAttention(CustomTestCase):
         q_lens = [q for q, _ in lens] + [0] * NUM_PAD_ROWS
         cu_q_lens = np.concatenate([[0], np.cumsum(q_lens)]).astype(np.int32)
         real = int(cu_q_lens[live])
-        num_tokens = num_seqs if is_decode else real + 5
+        # A decode step holds decode_width rows per request slot (MTP verify).
+        num_tokens = num_seqs * decode_width if is_decode else real + 5
 
         def tokens(parts, width, fill=1.0):
             # Padding tokens are ones, so a stray padding-row write shows.
@@ -212,6 +223,38 @@ class TestFlywheelDsaAttention(CustomTestCase):
     def test_glm_5_3_flash_rank_shape_decode(self):
         lens = [(1, 2500), (1, 2049), (1, 40)]
         self._run(lens=lens, num_heads=8, top_k=2176, is_decode=True, zero_rope=True)
+
+    def test_glm_5_3_flash_mtp_target_verify(self):
+        # MTP target verify (the recipe's 4 draft tokens): a decode step with
+        # 4 query rows per request.
+        lens = [(4, 2500), (4, 2049), (4, 40), (4, 4)]
+        self._run(
+            lens=lens,
+            num_heads=8,
+            top_k=2176,
+            is_decode=True,
+            zero_rope=True,
+            decode_width=4,
+        )
+
+    def test_glm_5_3_flash_mtp_target_verify_large_batch(self):
+        # 130 requests x 4 rows = 520 tokens: past the padding threshold, so
+        # the verify step runs with the queries padded to 16 heads.
+        rng = np.random.default_rng(1)
+        lens = [(4, int(kv)) for kv in rng.integers(4, 300, 130)]
+        self._run(
+            lens=lens,
+            num_heads=8,
+            top_k=2176,
+            is_decode=True,
+            zero_rope=True,
+            decode_width=4,
+        )
+
+    def test_glm_5_3_flash_mtp_draft_extend(self):
+        # MTP draft extend: each request's accepted tokens, 1 to 4, ragged.
+        lens = [(1, 2500), (3, 2049), (4, 40), (2, 3)]
+        self._run(lens=lens, num_heads=8, top_k=2176, is_decode=False, zero_rope=True)
 
 
 if __name__ == "__main__":
